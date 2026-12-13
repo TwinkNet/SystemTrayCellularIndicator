@@ -256,7 +256,7 @@ public class QuectelCellMonitor : IDisposable
                     if (line.Equals("")) continue;
                     if (QcaInfo5gSchema.IsMaybeCompatibleWithSchema(line))
                     {
-                        int band = int.Parse(line.Replace("nr_band:", ""));
+                        int band = int.Parse(line.Replace("nr_band:n", ""));
                         foreach (var nrUcBand in _nrUcBands)
                         {
                             if (band == nrUcBand)
