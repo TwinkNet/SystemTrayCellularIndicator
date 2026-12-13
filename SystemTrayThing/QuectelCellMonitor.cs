@@ -38,7 +38,7 @@ public class QuectelCellMonitor : IDisposable
     private readonly SerialPort _port;
     private readonly SemaphoreSlim _portLock = new SemaphoreSlim(1, 1);
 
-    public QuectelCellMonitor(string portName = "COM3", int baudRate = 9600)
+    public QuectelCellMonitor(string portName = "COM4", int baudRate = 115200)
     {
         
         _port = new SerialPort(portName, baudRate, Parity.None, 8, StopBits.One)
