@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using Windows.Networking.Connectivity;
@@ -135,7 +134,7 @@ namespace NetworkTrayMonitor
 
                     // Check Cellular
                     var connectionProfile = NetworkInformation.GetConnectionProfiles()
-                        .FirstOrDefault(p => p.IsWwanConnectionProfile);
+                        .FirstOrDefault(p => p.IsWwanConnectionProfile && p.GetNetworkConnectivityLevel() != NetworkConnectivityLevel.None);
 
                     if (connectionProfile == null ||
                         connectionProfile.GetNetworkConnectivityLevel() == NetworkConnectivityLevel.None
@@ -165,10 +164,16 @@ namespace NetworkTrayMonitor
                     bool doAnimation = _animationTracker.Update(bytesSent, bytesReceived);
                     string animationSuffix = !doAnimation ? "" : "_S" + _animationTracker.AnimStage;
                     string provider = _cellMonitor.LastKnownOperator;
-
+                    bool possiblyBroken = QuectelCellMonitor.CachedQuectelState == QuectelNetworkState.UNK;
                     var wwanDetails = connectionProfile.WwanConnectionProfileDetails;
                     if (wwanDetails != null)
                     {
+                        if (possiblyBroken)
+                        {
+                            return new NetworkTechnology(_currentNetworkTechnology, "X",
+                                "Can't communicate over the AT port");
+                        }
+                        
                         string dataClass = wwanDetails.GetCurrentDataClass().ToString();
                         bool is5GCapable = dataClass.Contains("Nr", StringComparison.OrdinalIgnoreCase) ||
                                            dataClass.Contains("5G", StringComparison.OrdinalIgnoreCase) ||

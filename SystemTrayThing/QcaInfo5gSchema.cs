@@ -42,7 +42,7 @@ public partial class QcaInfo5gSchema
 
     public static bool IsMaybeCompatibleWithSchema(string line)
     {
-        return line.Contains("SCC") && line.Contains("NR5G");
+        return line.StartsWith("nr_band:");
     }
 
     [GeneratedRegex(@"NR5G\sBAND\s\d*")]

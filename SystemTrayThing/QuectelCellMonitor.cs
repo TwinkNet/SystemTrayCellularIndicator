@@ -38,13 +38,13 @@ public class QuectelCellMonitor : IDisposable
     private readonly SerialPort _port;
     private readonly SemaphoreSlim _portLock = new SemaphoreSlim(1, 1);
 
-    public QuectelCellMonitor(string portName = "COM4", int baudRate = 115200)
+    public QuectelCellMonitor(string portName = "COM4", int baudRate = 9600)
     {
         
         _port = new SerialPort(portName, baudRate, Parity.None, 8, StopBits.One)
         {
-            ReadTimeout = 200,
-            WriteTimeout = 500
+            ReadTimeout = 1000,
+            WriteTimeout = 1000
         };
 
         // Open the port once during initialization
@@ -67,9 +67,8 @@ public class QuectelCellMonitor : IDisposable
                 pendingSwitchOperator = false;
                 bool result = await SwitchOperator();
             }
-
-            _cachedQuectelState = await GetActiveCellStateAsync();
             _lastKnownOperator = await GetRegisteredOperatorAsync();
+            _cachedQuectelState = await GetActiveCellStateAsync();
         }
     }
 
@@ -225,7 +224,7 @@ public class QuectelCellMonitor : IDisposable
             }
 
             _port.DiscardInBuffer();
-            _port.Write("AT+QCAINFO\r");
+            _port.Write("AT^DEBUG?\r");
             var responseBuilder = new StringBuilder();
             var startTime = DateTime.UtcNow;
             while ((DateTime.UtcNow - startTime).TotalMilliseconds < timeoutMs)
@@ -248,17 +247,17 @@ public class QuectelCellMonitor : IDisposable
             string response = responseBuilder.ToString();
             string[] lines = response.Split("\r\n");
 
-            if (response.Contains("NR5G", StringComparison.OrdinalIgnoreCase))
+            if (response.Contains("nr_band", StringComparison.OrdinalIgnoreCase))
             {
                 foreach (string line in lines)
                 {
                     if (line.Equals("")) continue;
                     if (QcaInfo5gSchema.IsMaybeCompatibleWithSchema(line))
                     {
-                        QcaInfo5gSchema qcaInfo = new QcaInfo5gSchema(line);
+                        int band = int.Parse(line.Replace("nr_band:", ""));
                         foreach (var nrUcBand in _nrUcBands)
                         {
-                            if (qcaInfo.Band == nrUcBand)
+                            if (band == nrUcBand)
                             {
                                 return QuectelNetworkState.NR_UC;
                             }
@@ -268,7 +267,7 @@ public class QuectelCellMonitor : IDisposable
 
                 return QuectelNetworkState.NR;
             }
-            else if (response.Contains("LTE", StringComparison.OrdinalIgnoreCase))
+            else if (response.Contains("RAT:LTE", StringComparison.OrdinalIgnoreCase))
             {
                 int sccCount = 0;
                 foreach (string line in lines)
@@ -276,12 +275,11 @@ public class QuectelCellMonitor : IDisposable
                     if (line.Equals("")) continue;
                     if (QcaInfoLteSchema.IsMaybeCompatibleWithSchema(line))
                     {
-                        QcaInfoLteSchema qcaInfo = new QcaInfoLteSchema(line);
-                        if (qcaInfo.ComponentCarrier.Equals("SCC")) sccCount++;
+                        if (line.Contains("scell:")) sccCount++;
                     }
                 }
 
-                if (sccCount >= 2)
+                if (sccCount > 2)
                 {
                     return QuectelNetworkState.LTE_A;
                 }
@@ -317,10 +315,11 @@ public class QuectelCellMonitor : IDisposable
             var startTime = DateTime.UtcNow;
             while ((DateTime.UtcNow - startTime).TotalMilliseconds < timeoutMs)
             {
-                await Task.Delay(1); // probably useless
+                await Task.Delay(1);
                 string chunk = _port.ReadExisting();
                 if (!string.IsNullOrEmpty(chunk))
                 {
+                    Console.WriteLine(chunk);
                     responseBuilder.Append(chunk);
                     string currentText = responseBuilder.ToString();
 

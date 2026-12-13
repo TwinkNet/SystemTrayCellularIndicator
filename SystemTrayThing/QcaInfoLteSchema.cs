@@ -41,7 +41,7 @@ public partial class QcaInfoLteSchema
 
     public static bool IsMaybeCompatibleWithSchema(string line)
     {
-        return line.Contains("LTE");
+        return line.Contains("cell:");
     }
 
     [GeneratedRegex(@"\d+")]
