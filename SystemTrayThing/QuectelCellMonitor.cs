@@ -49,6 +49,8 @@ public class QuectelCellMonitor : IDisposable
 
         // Open the port once during initialization
         _port.Open();
+        _port.DtrEnable = true;
+        _port.RtsEnable = true;
     }
 
     public async Task PollCellularStateIfNeededAsync()
@@ -319,7 +321,6 @@ public class QuectelCellMonitor : IDisposable
                 string chunk = _port.ReadExisting();
                 if (!string.IsNullOrEmpty(chunk))
                 {
-                    Console.WriteLine(chunk);
                     responseBuilder.Append(chunk);
                     string currentText = responseBuilder.ToString();
 
