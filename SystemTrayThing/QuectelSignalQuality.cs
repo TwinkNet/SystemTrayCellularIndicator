@@ -7,6 +7,7 @@ namespace SystemTrayThing;
 
 public enum QuectelQualityRating
 {
+    F = -1, // No signal
     D = 0, // 0 bars
     C = 1, // 1
     B = 2, // 2
@@ -17,7 +18,7 @@ public enum QuectelQualityRating
 public class QuectelSignalQuality
 {
 
-    private static int[] historicBarCounts = [.. Enumerable.Repeat(3, 50)];
+    private static int[] historicBarCounts = [.. Enumerable.Repeat(3, 25)];
     private static int historicBarCountsCounter = 0;
     private static readonly ConcurrentDictionary<string, Icon> IconCache = new();
     
@@ -157,8 +158,8 @@ public class QuectelSignalQuality
     {
         if (!IsValid())
         {
-            InsertBarCount(0);
-            return QuectelQualityRating.D;
+            // InsertBarCount(0);
+            return QuectelQualityRating.F;
         }
         int count = GetBarCount();
         InsertBarCount(count);
@@ -167,7 +168,7 @@ public class QuectelSignalQuality
 
     public override string ToString()
     {
-        string s = $"RSRP: {_rsrp}, RSSI: {_rssi}, RSRP: {_rsrq}, SNR: {_snr}";
+        string s = $"RSRP: {_rsrp}, RSSI: {_rssi}, RSRQ: {_rsrq}, SNR: {_snr}";
         return s;
     }
 
@@ -187,7 +188,7 @@ public class QuectelSignalQuality
         >= -95  => 4, // Good
         >= -105 => 3, // Fair
         >= -120 => 2, // Poor
-        >= -145 => 1, // Very Poor / Cell Edge
+        >= -135 => 1, // Very Poor / Cell Edge
         _       => 0  // No usable signal
     };
 
@@ -203,11 +204,11 @@ public class QuectelSignalQuality
 
     private static int ScoreSnr(double snr) => snr switch
     {
-        >= 15   => 5, // Excellent
-        >= 10   => 4, // Good
+        >= 10   => 5, // Excellent
+        >= 5   => 4, // Good
         >= 1    => 3, // Fair
-        >= -5    => 2, // Poor (Your current 0.2 dB lands here)
-        >= -20   => 1, // Very Poor
+        >= -3    => 2, // Poor (Your current 0.2 dB lands here)
+        >= -10   => 1, // Very Poor
         _       => 0
     };
 
