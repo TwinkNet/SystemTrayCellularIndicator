@@ -23,6 +23,7 @@ public class QuectelCellMonitor : IDisposable
     private static readonly int[] _nrUcBands = new[] { 79, 78, 77, 41, 48, 38, 7 }; // bands roughly >2500 mhz
     private static QuectelNetworkState _cachedQuectelState = QuectelNetworkState.UNK;
     private static string _lastKnownOperator = "Searching...";
+    public static QuectelSignalQuality LastSignalQuality = new QuectelSignalQuality(null);
     public static LockableOperatorSchema[] lockableOperators = [];
     private static DateTime _lastCellCheck = DateTime.MinValue;
 
@@ -222,6 +223,7 @@ public class QuectelCellMonitor : IDisposable
         {
             if (!_port.IsOpen)
             {
+                Console.WriteLine("QuectelNetworkState.UNK : Port wasn't open");
                 return QuectelNetworkState.UNK;
             }
 
@@ -231,7 +233,7 @@ public class QuectelCellMonitor : IDisposable
             var startTime = DateTime.UtcNow;
             while ((DateTime.UtcNow - startTime).TotalMilliseconds < timeoutMs)
             {
-                await Task.Delay(1); // probably useless wait
+                await Task.Delay(10); // probably useless wait
                 string chunk = _port.ReadExisting();
                 if (!string.IsNullOrEmpty(chunk))
                 {
@@ -247,6 +249,7 @@ public class QuectelCellMonitor : IDisposable
             }
 
             string response = responseBuilder.ToString();
+            LastSignalQuality = new QuectelSignalQuality(response);
             string[] lines = response.Split("\r\n");
 
             if (response.Contains("nr_band", StringComparison.OrdinalIgnoreCase))
@@ -288,6 +291,8 @@ public class QuectelCellMonitor : IDisposable
 
                 return QuectelNetworkState.LTE;
             }
+            Console.WriteLine("QuectelNetworkState.UNK : " + response);
+
         }
         catch(Exception e)
         {
@@ -298,6 +303,7 @@ public class QuectelCellMonitor : IDisposable
             _portLock.Release();
         }
 
+        Console.WriteLine("QuectelNetworkState.UNK : Failed, end of branch");
         return QuectelNetworkState.UNK;
     }
 
@@ -317,7 +323,7 @@ public class QuectelCellMonitor : IDisposable
             var startTime = DateTime.UtcNow;
             while ((DateTime.UtcNow - startTime).TotalMilliseconds < timeoutMs)
             {
-                await Task.Delay(1);
+                await Task.Delay(10);
                 string chunk = _port.ReadExisting();
                 if (!string.IsNullOrEmpty(chunk))
                 {

@@ -20,7 +20,8 @@ namespace NetworkTrayMonitor
 
     public class TrayApplicationContext : ApplicationContext
     {
-        private readonly NotifyIcon _trayIcon;
+        private readonly NotifyIcon _trayNetworkTechnologyIcon;
+        private readonly NotifyIcon _traySignalQualityIcon;
         private NetworkTechnology _currentNetworkTechnology = new("X", "Disabled");
         private AnimationTracker _animationTracker = new AnimationTracker();
         private int _noCellularConnCounter = 0;
@@ -37,16 +38,23 @@ namespace NetworkTrayMonitor
             {
                 Console.WriteLine("Loaded cached operator " + lockableOperatorSchema.ToString() + " from disk.");
             }
-            _trayIcon = new NotifyIcon()
+            _trayNetworkTechnologyIcon = new NotifyIcon()
             {
-                Visible = true,
+                // Visible = true,
                 ContextMenuStrip = new ContextMenuStrip()
             };
+            _traySignalQualityIcon = new NotifyIcon()
+            {
+                // Visible = true,
+                ContextMenuStrip = new ContextMenuStrip()
+            };
+            
+
             _operatorsMenu = new ToolStripMenuItem("Operators");
             _operatorsMenu.Enabled = false;
-            _trayIcon.ContextMenuStrip.Items.Add(_operatorsMenu);
-            _trayIcon.ContextMenuStrip.Items.Add("Scan Operators", null, Scan);
-            _trayIcon.ContextMenuStrip.Items.Add("Exit", null, Exit);
+            _trayNetworkTechnologyIcon.ContextMenuStrip.Items.Add(_operatorsMenu);
+            _trayNetworkTechnologyIcon.ContextMenuStrip.Items.Add("Scan Operators", null, Scan);
+            _trayNetworkTechnologyIcon.ContextMenuStrip.Items.Add("Exit", null, Exit);
 
             _timer = new Timer { Interval = 500 }; // Check every .5 second
             _timer.Tick += UpdateNetworkIcon;
@@ -63,8 +71,13 @@ namespace NetworkTrayMonitor
             await _cellMonitor.PollCellularStateIfNeededAsync();
             NetworkTechnology networkType = await GetActiveNetworkTechnology();
             _currentNetworkTechnology = networkType;
-            _trayIcon.Icon = networkType.CurrentIcon();
-            _trayIcon.Text = $"{networkType.FullTechnology}";
+            _traySignalQualityIcon.Icon = QuectelCellMonitor.LastSignalQuality.CurrentIcon();
+            _traySignalQualityIcon.Text = $"{QuectelCellMonitor.LastSignalQuality.ToString()}";
+            if (!_traySignalQualityIcon.Visible) _traySignalQualityIcon.Visible = true;
+            _trayNetworkTechnologyIcon.Icon = networkType.CurrentIcon();
+            _trayNetworkTechnologyIcon.Text = $"{networkType.FullTechnology}";
+            if (!_trayNetworkTechnologyIcon.Visible) _trayNetworkTechnologyIcon.Visible = true;
+            // _traySignalQualityIcon.Text = QuectelCellMonitor.LastSignalQuality.s;
             foreach (LockableOperatorSchema lockableOperatorSchema in QuectelCellMonitor.lockableOperators)
             {
                 string name = lockableOperatorSchema.ToString();
@@ -170,8 +183,13 @@ namespace NetworkTrayMonitor
                     {
                         if (possiblyBroken)
                         {
-                            return new NetworkTechnology(_currentNetworkTechnology, "X",
-                                "Can't communicate over the AT port");
+                            _noCellularConnCounter++;
+                            // i'm not sure how i want to handle this yet, sometimes at commands fail
+                            // and if i make it return the X network technology, it'll flash blue in the 
+                            // sys tray.
+                            // right now, it will flash ANT like this
+                            Console.WriteLine("It's possibly broken.");
+                            return new NetworkTechnology(_currentNetworkTechnology, "ANT", "Searching for modem...");
                         }
                         
                         string dataClass = wwanDetails.GetCurrentDataClass().ToString();
@@ -232,7 +250,8 @@ namespace NetworkTrayMonitor
 
         private void Exit(object sender, EventArgs e)
         {
-            _trayIcon.Visible = false;
+            _trayNetworkTechnologyIcon.Visible = false;
+            _traySignalQualityIcon.Visible = false;
             _operatorsManager.SaveOperators(QuectelCellMonitor.lockableOperators);
             Application.Exit();
         }
