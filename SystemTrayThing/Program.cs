@@ -117,7 +117,6 @@ namespace NetworkTrayMonitor
                         if (ni.NetworkInterfaceType == NetworkInterfaceType.Ethernet &&
                             ni.OperationalStatus == OperationalStatus.Up)
                         {
-                            resetNoCellularConnCounter();
                             bestNetworkTechnology = new NetworkTechnology(_currentNetworkTechnology, "ETH", "Ethernet");
                         }
                     }
@@ -137,7 +136,6 @@ namespace NetworkTrayMonitor
                                 if (khz > 5000000) band = "5.0";
                                 else band = "2.4";
                             }
-                            resetNoCellularConnCounter();
                             bestNetworkTechnology = new NetworkTechnology(_currentNetworkTechnology, band, "Wi-Fi\n" + band + " GHz");
                         }
                     }
@@ -152,14 +150,25 @@ namespace NetworkTrayMonitor
 
                     if (connectionProfile == null ||
                         connectionProfile.GetNetworkConnectivityLevel() == NetworkConnectivityLevel.None
-                        || QuectelCellMonitor.ActivelyScanningOperator
-                        || QuectelCellMonitor.ActivelySwitchingOperator)
+                        || (QuectelCellMonitor.ActivelyScanningOperator
+                        || QuectelCellMonitor.ActivelySwitchingOperator))
                     {
                         if (_noCellularConnCounter > 60)
                         {
-                            return new NetworkTechnology(_currentNetworkTechnology, "X", "Not Connected");
+                            if (bestNetworkTechnology.ShortTechnology.Equals("ANT"))
+                            {
+                                bestNetworkTechnology =
+                                    new NetworkTechnology(_currentNetworkTechnology, "X", "Disconnected");
+                            }
+                            return bestNetworkTechnology;
                         }
-                        _noCellularConnCounter++;
+
+                        if (_noCellularConnCounter > 5)
+                        {
+                            QuectelCellMonitor.LastSignalQuality = new QuectelSignalQuality(null);
+                            // clear the last saved bars.
+                        }
+                        ++_noCellularConnCounter;
                         return new NetworkTechnology(_currentNetworkTechnology, "ANT", "Searching...");
                     }
                     resetNoCellularConnCounter();
@@ -244,7 +253,6 @@ namespace NetworkTrayMonitor
                 {
                     //
                 }
-
                 return new NetworkTechnology(_currentNetworkTechnology, "X", "Not Connected");
             });
         }

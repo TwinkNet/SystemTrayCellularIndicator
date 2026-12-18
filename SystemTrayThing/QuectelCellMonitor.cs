@@ -293,7 +293,6 @@ public class QuectelCellMonitor : IDisposable
                 return QuectelNetworkState.LTE;
             }
             Console.WriteLine("QuectelNetworkState.UNK : " + response);
-
         }
         catch(Exception e)
         {
