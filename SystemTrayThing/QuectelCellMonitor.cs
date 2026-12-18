@@ -249,11 +249,11 @@ public class QuectelCellMonitor : IDisposable
             }
 
             string response = responseBuilder.ToString();
-            LastSignalQuality = new QuectelSignalQuality(response);
             string[] lines = response.Split("\r\n");
 
             if (response.Contains("nr_band", StringComparison.OrdinalIgnoreCase))
             {
+                LastSignalQuality = new QuectelNrSignalQuality(response);
                 foreach (string line in lines)
                 {
                     if (line.Equals("")) continue;
@@ -274,6 +274,7 @@ public class QuectelCellMonitor : IDisposable
             }
             else if (response.Contains("RAT:LTE", StringComparison.OrdinalIgnoreCase))
             {
+                LastSignalQuality = new QuectelSignalQuality(response);
                 int sccCount = 0;
                 foreach (string line in lines)
                 {

@@ -189,7 +189,7 @@ namespace NetworkTrayMonitor
                             // sys tray.
                             // right now, it will flash ANT like this
                             Console.WriteLine("It's possibly broken.");
-                            return new NetworkTechnology(_currentNetworkTechnology, "ANT", "Searching for modem...");
+                            return _currentNetworkTechnology;
                         }
                         
                         string dataClass = wwanDetails.GetCurrentDataClass().ToString();
