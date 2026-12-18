@@ -29,7 +29,7 @@ public class QuectelSignalQuality
     private protected double? Rsrq;
     private protected double? Rssi;
     private protected double? Snr;
-    private protected bool InsertedIntoHistory = false;
+    // private protected bool InsertedIntoHistory = false;
     
     private static readonly Regex PcellBlockRegex = new(
         @"^pcell\s*:.*?(?=^scell\s*:|\z)",
@@ -161,9 +161,7 @@ public class QuectelSignalQuality
         Console.WriteLine("Tried to load " + filePath);
         return SystemIcons.Shield;
     }
-
-    public bool IsInsertedIntoHistory => InsertedIntoHistory;
-
+    
     public override bool Equals(object? obj)
     {
         if (obj is not QuectelSignalQuality) return false;
@@ -202,10 +200,10 @@ public class QuectelSignalQuality
     private protected virtual int ScoreRsrp(double rsrp) => rsrp switch
     {
         >= -85  => 5, // Excellent
-        >= -95  => 4, // Good
-        >= -105 => 3, // Fair
-        >= -120 => 2, // Poor
-        >= -135 => 1, // Very Poor / Cell Edge
+        >= -90  => 4, // Good
+        >= -95 => 3, // Fair
+        >= -100 => 2, // Poor
+        >= -110 => 1, // Very Poor / Cell Edge
         _       => 0  // No usable signal
     };
 
@@ -259,8 +257,6 @@ public class QuectelSignalQuality
 
     private void InsertBarCount(int newCount)
     {
-        if (IsInsertedIntoHistory) return;
-        InsertedIntoHistory = true;
         if (historicBarCountsCounter >= historicBarCounts.Length)
         {
             historicBarCountsCounter = 0;

@@ -77,7 +77,10 @@ public class NetworkTechnology
     {
         if (obj is not NetworkTechnology) return base.Equals(obj);
         var nt = obj as NetworkTechnology;
-        return nt != null && nt.ShortTechnology.Equals(this.ShortTechnology);
+        if (nt == null) return false;
+        string bothNt = nt._shortTechnology + nt._fullTechnology;
+        string bothThis = this._shortTechnology + this._fullTechnology;
+        return bothNt.Equals(bothThis);
     }
     
     public override int GetHashCode()

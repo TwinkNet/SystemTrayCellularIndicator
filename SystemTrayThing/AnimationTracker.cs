@@ -7,13 +7,14 @@ public class AnimationTracker
     private bool _wasAnim = false;
     private int _animStage = 0;
 
-    public bool Update(long thisBytesSent, long thisBytesReceived)
+    public bool Update(long thisBytesSent, long thisBytesReceived, bool termAnimationEarly)
     {
         bool anim = false;
         if (_lastBytesSent + 8000 < thisBytesSent) anim = true;
         if (_lastBytesReceived + 8000 < thisBytesReceived) anim = true;
         if (_lastBytesReceived == 0L && _lastBytesSent == 0L) anim = false;
         if (_wasAnim && AnimStage < 2) anim = true; // allows the animation to finish before switching to the static (network inactive) icon.
+        if (termAnimationEarly) anim = false;
         UpdateAnimStage();
         _wasAnim = anim;
         _lastBytesReceived = thisBytesReceived;

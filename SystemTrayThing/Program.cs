@@ -102,6 +102,7 @@ namespace NetworkTrayMonitor
         {
             return await Task.Run(() =>
             {
+                NetworkTechnology bestNetworkTechnology = _currentNetworkTechnology;
                 try
                 {
                     // if (!NetworkInterface.GetIsNetworkAvailable())
@@ -117,7 +118,7 @@ namespace NetworkTrayMonitor
                             ni.OperationalStatus == OperationalStatus.Up)
                         {
                             resetNoCellularConnCounter();
-                            return new NetworkTechnology(_currentNetworkTechnology, "ETH", "Ethernet");
+                            bestNetworkTechnology = new NetworkTechnology(_currentNetworkTechnology, "ETH", "Ethernet");
                         }
                     }
 
@@ -137,7 +138,7 @@ namespace NetworkTrayMonitor
                                 else band = "2.4";
                             }
                             resetNoCellularConnCounter();
-                            return new NetworkTechnology(_currentNetworkTechnology, band, "Wi-Fi\n" + band + " GHz");
+                            bestNetworkTechnology = new NetworkTechnology(_currentNetworkTechnology, band, "Wi-Fi\n" + band + " GHz");
                         }
                     }
                     catch
@@ -174,8 +175,12 @@ namespace NetworkTrayMonitor
                         }
                     }
 
-                    bool doAnimation = _animationTracker.Update(bytesSent, bytesReceived);
+                    bool hasOtherInternet = !_currentNetworkTechnology.Equals(bestNetworkTechnology);
+                    bool doAnimation = _animationTracker.Update(bytesSent, bytesReceived, hasOtherInternet);
+                    // if there's a wifi or eth connected, bestNetworkTechnology will be overwritten, and we won't animate.
+                    // but we still want blue cellular indicator if available.
                     string animationSuffix = !doAnimation ? "" : "_S" + _animationTracker.AnimStage;
+                    if (hasOtherInternet) animationSuffix = "_D";
                     string provider = _cellMonitor.LastKnownOperator;
                     bool possiblyBroken = QuectelCellMonitor.CachedQuectelState == QuectelNetworkState.UNK;
                     var wwanDetails = connectionProfile.WwanConnectionProfileDetails;
@@ -230,9 +235,10 @@ namespace NetworkTrayMonitor
                             return new NetworkTechnology(_currentNetworkTechnology, "LTE" + animationSuffix,
                                 provider + "\n4G LTE" + capabilitySuffix);
                         }
+                        return new NetworkTechnology(_currentNetworkTechnology, "H" + animationSuffix,
+                            provider + "\n3G HSPA"); // RM520NGL doesn't support anything older than 3G UMTS or HSPA
                     }
-                    return new NetworkTechnology(_currentNetworkTechnology, "H" + animationSuffix,
-                        provider + "\n3G HSPA"); // RM520NGL doesn't support anything older than 3G UMTS or HSPA
+                    return bestNetworkTechnology;
                 }
                 catch (Exception exception)
                 {
