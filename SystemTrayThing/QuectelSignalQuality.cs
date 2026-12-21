@@ -219,11 +219,11 @@ public class QuectelSignalQuality
 
     private protected virtual int ScoreSnr(double snr) => snr switch
     {
-        >= 10   => 5, // Excellent
-        >= 5   => 4, // Good
-        >= 1    => 3, // Fair
-        >= -3    => 2, // Poor (Your current 0.2 dB lands here)
-        >= -10   => 1, // Very Poor
+        >= 20   => 5, // Excellent
+        >= 15   => 4, // Good
+        >= 10   => 3, // Fair
+        >= 0    => 2, // Poor (Your current 0.2 dB lands here)
+        >= -8   => 1, // Very Poor
         _       => 0
     };
 
@@ -299,11 +299,11 @@ public class QuectelNrSignalQuality : QuectelSignalQuality
     
     private protected override int ScoreRsrp(double rsrp) => rsrp switch
     {
-        >= -80  => 5, // Excellent
+        >= -85  => 5, // Excellent
         >= -90  => 4, // Good
         >= -100 => 3, // Fair
         >= -105 => 2, // Poor
-        >= -110 => 1, // Very Poor / Cell Edge
+        >= -107 => 1, // Very Poor / Cell Edge
         _       => 0  // No usable signal
     };
 
@@ -320,10 +320,10 @@ public class QuectelNrSignalQuality : QuectelSignalQuality
     private protected override int ScoreSnr(double snr) => snr switch
     {
         >= 20   => 5, // Excellent
-        >= 13   => 4, // Good
-        >= 5    => 3, // Fair
+        >= 15   => 4, // Good
+        >= 10   => 3, // Fair
         >= 0    => 2, // Poor (Your current 0.2 dB lands here)
-        >= -5   => 1, // Very Poor
+        >= -8   => 1, // Very Poor
         _       => 0
     };
 

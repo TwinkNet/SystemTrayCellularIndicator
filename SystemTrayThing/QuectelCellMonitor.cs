@@ -285,7 +285,7 @@ public class QuectelCellMonitor : IDisposable
                     }
                 }
 
-                if (sccCount > 2)
+                if (sccCount >= 2)
                 {
                     return QuectelNetworkState.LTE_A;
                 }
