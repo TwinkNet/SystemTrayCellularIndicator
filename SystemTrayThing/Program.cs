@@ -29,6 +29,7 @@ namespace NetworkTrayMonitor
         private readonly QuectelCellMonitor _cellMonitor = new QuectelCellMonitor();
         private readonly ToolStripMenuItem _operatorsMenu;
         private readonly PersistantOperatorsManager _operatorsManager;
+        private bool _togglePollModem = false;
 
         public TrayApplicationContext()
         {

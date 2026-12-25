@@ -18,7 +18,7 @@ public enum QuectelQualityRating
 public class QuectelSignalQuality
 {
 
-    private static int[] historicBarCounts = [.. Enumerable.Repeat(3, 25)];
+    private static int[] historicBarCounts = [.. Enumerable.Repeat(3, 10)];
     private static int historicBarCountsCounter = 0;
     private static readonly ConcurrentDictionary<string, Icon> IconCache = new();
     
@@ -30,6 +30,9 @@ public class QuectelSignalQuality
     private protected double? Rssi;
     private protected double? Snr;
     // private protected bool InsertedIntoHistory = false;
+    
+    private static readonly object HistoryLock = new();
+    private static readonly object IconLoadLock = new();
     
     private static readonly Regex PcellBlockRegex = new(
         @"^pcell\s*:.*?(?=^scell\s*:|\z)",
@@ -122,12 +125,26 @@ public class QuectelSignalQuality
     
     private static Icon GetOrLoadIcon(string imageName)
     {
-        return IconCache.GetOrAdd(imageName, key => LoadPngAsIcon(key));
+        string key = imageName.ToUpperInvariant();
+        if (IconCache.TryGetValue(key, out Icon? cached))
+            return cached;
+
+        lock (IconLoadLock)
+        {
+            if (IconCache.TryGetValue(key, out cached))
+                return cached;
+
+            Icon loaded = LoadPngAsIconCore(key);
+            IconCache[key] = loaded;
+            return loaded;
+        }
     }
     
-    private static Icon LoadPngAsIcon(string imageName)
+    private static Icon LoadPngAsIconCore(string imageName)
     {
-        string filePath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "icons", "strength", $"{imageName.ToUpper()}.png");
+        string filePath = Path.Combine(
+            AppDomain.CurrentDomain.BaseDirectory,
+            "icons", "strength", $"{imageName}.png");
 
         if (File.Exists(filePath))
         {
@@ -135,7 +152,6 @@ public class QuectelSignalQuality
             {
                 using var bmp = new Bitmap(filePath);
                 using var resizedBmp = new Bitmap(bmp, new Size(16, 16));
-                
                 IntPtr hIcon = resizedBmp.GetHicon();
                 try
                 {
@@ -149,36 +165,46 @@ public class QuectelSignalQuality
             }
             catch
             {
-                //
+                // Fall through
             }
         }
 
-        // Fallback if image file is missing
-        if (!imageName.Equals("D", StringComparison.OrdinalIgnoreCase))
-        {
+        if (!string.Equals(imageName, "D", StringComparison.OrdinalIgnoreCase))
             return GetOrLoadIcon("D");
-        }
-        Console.WriteLine("Tried to load " + filePath);
+
         return SystemIcons.Shield;
     }
     
     public override bool Equals(object? obj)
     {
-        if (obj is not QuectelSignalQuality) return false;
-        var nt = obj as QuectelSignalQuality;
-        return nt != null && nt.GetSignalRating() == this.GetSignalRating();
+        if (obj is not QuectelSignalQuality other) return false;
+        return ComputeRating(recordHistory: false) == other.ComputeRating(recordHistory: false);
     }
 
-    public QuectelQualityRating GetSignalRating()
+    public QuectelQualityRating GetSignalRating() => ComputeRating(recordHistory: true);
+    
+    private QuectelQualityRating ComputeRating(bool recordHistory)
     {
         if (!IsValid())
-        {
-            // InsertBarCount(0);
             return QuectelQualityRating.F;
-        }
+
         int count = GetBarCount();
-        InsertBarCount(count);
-        return ScoreQuality(GetAvgBarCount());
+        lock (HistoryLock)
+        {
+            if (recordHistory)
+            {
+                if (historicBarCountsCounter >= historicBarCounts.Length)
+                    historicBarCountsCounter = 0;
+
+                historicBarCounts[historicBarCountsCounter++] = count;
+            }
+
+            int sum = 0;
+            for (int i = 0; i < historicBarCounts.Length; i++)
+                sum += historicBarCounts[i];
+
+            return ScoreQuality(sum / historicBarCounts.Length);
+        }
     }
 
     public override string ToString()

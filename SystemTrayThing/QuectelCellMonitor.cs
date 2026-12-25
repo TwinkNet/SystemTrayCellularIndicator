@@ -56,7 +56,7 @@ public class QuectelCellMonitor : IDisposable
 
     public async Task PollCellularStateIfNeededAsync()
     {
-        if ((DateTime.UtcNow - _lastCellCheck).TotalMilliseconds > 700)
+        if ((DateTime.UtcNow - _lastCellCheck).TotalMilliseconds > 1000)
         {
             _lastCellCheck = DateTime.UtcNow;
             if (scanOperator)
@@ -79,11 +79,14 @@ public class QuectelCellMonitor : IDisposable
 
     public async Task<bool> SwitchOperator(int timeoutMs = 30000)
     {
-        if (activelyScanningOperator) return false;
+        if (activelyScanningOperator || activelySwitchingOperator || _disposed) return false;
         activelySwitchingOperator = true;
-        await _portLock.WaitAsync();
+        
+        bool lockAcquired = false;
         try
         {
+            await _portLock.WaitAsync(_cts.Token);
+            lockAcquired = true;
             if (!_port.IsOpen || String.IsNullOrEmpty(pendingOperatorMccncc))
             {
                 return false;
@@ -95,18 +98,18 @@ public class QuectelCellMonitor : IDisposable
             var startTime = DateTime.UtcNow;
             while ((DateTime.UtcNow - startTime).TotalMilliseconds < timeoutMs)
             {
-                await Task.Delay(1);
+                await Task.Delay(1, _cts.Token);
 
                 string chunk = _port.ReadExisting();
                 if (!string.IsNullOrEmpty(chunk))
                 {
                     responseBuilder.Append(chunk);
-                    string currentText = responseBuilder.ToString();
-                    if (currentText.Contains("OK", StringComparison.OrdinalIgnoreCase))
+                    EndsWithAtTerminal(responseBuilder, out bool err);
+                    if (!err)
                     {
                         return true;
                     }
-                    if (currentText.Contains("ERROR", StringComparison.OrdinalIgnoreCase))
+                    else
                     {
                         return false;
                     }
@@ -120,7 +123,7 @@ public class QuectelCellMonitor : IDisposable
         finally
         {
             // Always release the lock so the next 700ms tick can proceed
-            _portLock.Release();
+            if (lockAcquired) _portLock.Release();
             activelySwitchingOperator = false;
         }
 
@@ -129,13 +132,15 @@ public class QuectelCellMonitor : IDisposable
 
     public async Task<LockableOperatorSchema[]> GetAvailableOperatorsAsync(int timeoutMs = 30000)
     {
-        if (activelyScanningOperator) return [];
+        if (activelyScanningOperator || _disposed) return [];
         activelyScanningOperator = true;
         // Wait asynchronously if another call is currently using the port
-        await _portLock.WaitAsync();
 
+        bool lockAcquired = false;
         try
         {
+            await _portLock.WaitAsync(_cts.Token);
+            lockAcquired = true;
             if (!_port.IsOpen)
             {
                 return [];
@@ -148,16 +153,13 @@ public class QuectelCellMonitor : IDisposable
             var startTime = DateTime.UtcNow;
             while ((DateTime.UtcNow - startTime).TotalMilliseconds < timeoutMs)
             {
-                await Task.Delay(1);
+                await Task.Delay(1, _cts.Token);
 
                 string chunk = _port.ReadExisting();
                 if (!string.IsNullOrEmpty(chunk))
                 {
                     responseBuilder.Append(chunk);
-                    string currentText = responseBuilder.ToString();
-
-                    if (currentText.Contains("OK", StringComparison.OrdinalIgnoreCase) ||
-                        currentText.Contains("ERROR", StringComparison.OrdinalIgnoreCase))
+                    if (EndsWithAtTerminal(responseBuilder, out _))
                     {
                         break;
                     }
@@ -209,7 +211,7 @@ public class QuectelCellMonitor : IDisposable
         }
         finally
         {
-            _portLock.Release();
+            if (lockAcquired) _portLock.Release();
             activelyScanningOperator = false;
         }
 
@@ -218,9 +220,11 @@ public class QuectelCellMonitor : IDisposable
 
     public async Task<QuectelNetworkState> GetActiveCellStateAsync(int timeoutMs = 1000)
     {
-        await _portLock.WaitAsync();
+        bool lockAcquired = false;
         try
         {
+            await _portLock.WaitAsync(_cts.Token);
+            lockAcquired = true;
             if (!_port.IsOpen)
             {
                 Console.WriteLine("QuectelNetworkState.UNK : Port wasn't open");
@@ -233,15 +237,12 @@ public class QuectelCellMonitor : IDisposable
             var startTime = DateTime.UtcNow;
             while ((DateTime.UtcNow - startTime).TotalMilliseconds < timeoutMs)
             {
-                await Task.Delay(10); // probably useless wait
+                await Task.Delay(10, _cts.Token); // probably useless wait
                 string chunk = _port.ReadExisting();
                 if (!string.IsNullOrEmpty(chunk))
                 {
                     responseBuilder.Append(chunk);
-                    string currentText = responseBuilder.ToString();
-
-                    if (currentText.Contains("OK", StringComparison.OrdinalIgnoreCase) ||
-                        currentText.Contains("ERROR", StringComparison.OrdinalIgnoreCase))
+                    if (EndsWithAtTerminal(responseBuilder, out _))
                     {
                         break;
                     }
@@ -300,7 +301,7 @@ public class QuectelCellMonitor : IDisposable
         }
         finally
         {
-            _portLock.Release();
+            if (lockAcquired) _portLock.Release();
         }
 
         Console.WriteLine("QuectelNetworkState.UNK : Failed, end of branch");
@@ -309,9 +310,11 @@ public class QuectelCellMonitor : IDisposable
 
     public async Task<string> GetRegisteredOperatorAsync(int timeoutMs = 1000)
     {
-        await _portLock.WaitAsync();
+        bool lockAcquired = false;
         try
         {
+            await _portLock.WaitAsync(_cts.Token);
+            lockAcquired = true;
             if (!_port.IsOpen)
             {
                 return _lastKnownOperator;
@@ -323,15 +326,12 @@ public class QuectelCellMonitor : IDisposable
             var startTime = DateTime.UtcNow;
             while ((DateTime.UtcNow - startTime).TotalMilliseconds < timeoutMs)
             {
-                await Task.Delay(10);
+                await Task.Delay(10, _cts.Token);
                 string chunk = _port.ReadExisting();
                 if (!string.IsNullOrEmpty(chunk))
                 {
                     responseBuilder.Append(chunk);
-                    string currentText = responseBuilder.ToString();
-
-                    if (currentText.Contains("OK", StringComparison.OrdinalIgnoreCase) ||
-                        currentText.Contains("ERROR", StringComparison.OrdinalIgnoreCase))
+                    if (EndsWithAtTerminal(responseBuilder, out _))
                     {
                         break;
                     }
@@ -348,10 +348,38 @@ public class QuectelCellMonitor : IDisposable
         }
         finally
         {
-            _portLock.Release();
+            if (lockAcquired) _portLock.Release();
         }
 
         return _lastKnownOperator;
+    }
+    
+    private static bool EndsWithAtTerminal(StringBuilder sb, out bool isError)
+    {
+        isError = false;
+        int end = sb.Length - 1;
+        while (end >= 0 && sb[end] is '\r' or '\n' or ' ') end--;
+        if (end < 1) return false;
+
+        if (MatchesTail(sb, end, "OK") && (end == 1 || sb[end - 2] is '\r' or '\n' or ' '))
+            return true;
+
+        if (MatchesTail(sb, end, "ERROR"))
+        {
+            isError = true;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool MatchesTail(StringBuilder sb, int end, string token)
+    {
+        int start = end - token.Length + 1;
+        if (start < 0) return false;
+        for (int i = 0; i < token.Length; i++)
+            if (char.ToUpperInvariant(sb[start + i]) != token[i]) return false;
+        return true;
     }
 
     public static bool ActivelyScanningOperator => activelyScanningOperator;
@@ -359,18 +387,25 @@ public class QuectelCellMonitor : IDisposable
 
     public string LastKnownOperator => _lastKnownOperator;
 
+    private readonly CancellationTokenSource _cts = new();
+    private bool _disposed;
+    
     public void Dispose()
     {
-        if (_port != null)
+        if (_disposed) return;
+        _disposed = true;
+
+        try { _cts.Cancel(); } catch { }
+
+        try
         {
             if (_port.IsOpen)
-            {
                 _port.Close();
-            }
-
             _port.Dispose();
         }
+        catch { }
 
-        _portLock?.Dispose();
+        try { _cts.Dispose(); } catch { }
+        try { _portLock.Dispose(); } catch { }
     }
 }
