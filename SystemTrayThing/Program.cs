@@ -89,14 +89,13 @@ namespace NetworkTrayMonitor
 
         private async void UpdateNetworkIcon(object sender, EventArgs e)
         {
-            await _cellMonitor.PollCellularStateIfNeededAsync();
-            NetworkTechnology networkType = await GetActiveNetworkTechnology();
-            _currentNetworkTechnology = networkType;
+            _ = _cellMonitor.PollCellularStateIfNeededAsync();
+            _currentNetworkTechnology = await GetActiveNetworkTechnology();
             _traySignalQualityIcon.Icon = QuectelCellMonitor.LastSignalQuality.CurrentIcon();
             _traySignalQualityIcon.Text = $"{QuectelCellMonitor.LastSignalQuality.ToString()}";
             if (!_traySignalQualityIcon.Visible) _traySignalQualityIcon.Visible = true;
-            _trayNetworkTechnologyIcon.Icon = networkType.CurrentIcon();
-            _trayNetworkTechnologyIcon.Text = $"{networkType.FullTechnology}";
+            _trayNetworkTechnologyIcon.Icon = _currentNetworkTechnology.CurrentIcon();
+            _trayNetworkTechnologyIcon.Text = $"{_currentNetworkTechnology.FullTechnology}";
             if (!_trayNetworkTechnologyIcon.Visible) _trayNetworkTechnologyIcon.Visible = true;
             // _traySignalQualityIcon.Text = QuectelCellMonitor.LastSignalQuality.s;
             foreach (LockableOperatorSchema lockableOperatorSchema in QuectelCellMonitor.lockableOperators)

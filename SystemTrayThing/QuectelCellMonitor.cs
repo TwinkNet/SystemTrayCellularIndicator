@@ -62,7 +62,20 @@ public class QuectelCellMonitor : IDisposable
         _allowPortRediscovery = allowPortRediscovery;
 
         // Best-effort initial open; polling will retry cleanly after backoff.
-        _ = TryEnsurePortOpenLocked(force: true);
+        _ = Task.Run(() =>
+        {
+            if (_disposed) return;
+            _portLock.Wait(_cts.Token);
+            try
+            {
+                TryEnsurePortOpenLocked(force: true);
+            }
+            catch (OperationCanceledException) { }
+            finally
+            {
+                try { _portLock.Release(); } catch { }
+            }
+        });
     }
 
     public async Task PollCellularStateIfNeededAsync()
@@ -78,21 +91,27 @@ public class QuectelCellMonitor : IDisposable
         {
             _lastCellCheckTickMs = now;
 
-            if (scanOperator)
+            await Task.Run(() =>
             {
-                scanOperator = false;
-                lockableOperators = await GetAvailableOperatorsAsync();
-            }
+                if (_disposed) return;
 
-            if (pendingSwitchOperator)
-            {
-                pendingSwitchOperator = false;
-                _ = await SwitchOperator();
-            }
+                if (scanOperator)
+                {
+                    scanOperator = false;
+                    lockableOperators = GetAvailableOperatorsSync();
+                }
 
-            _lastKnownOperator = await GetRegisteredOperatorAsync();
-            _cachedQuectelState = await GetActiveCellStateAsync();
+                if (pendingSwitchOperator)
+                {
+                    pendingSwitchOperator = false;
+                    _ = SwitchOperatorSync();
+                }
+
+                _lastKnownOperator = GetRegisteredOperatorSync();
+                _cachedQuectelState = GetActiveCellStateSync();
+            }, _cts.Token).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) { }
         finally
         {
             Volatile.Write(ref _pollingInFlight, 0);
@@ -101,7 +120,10 @@ public class QuectelCellMonitor : IDisposable
 
     public static QuectelNetworkState CachedQuectelState => _cachedQuectelState;
 
-    public async Task<bool> SwitchOperator(int timeoutMs = 30000)
+    public Task<bool> SwitchOperator(int timeoutMs = 30000)
+        => Task.Run(() => SwitchOperatorSync(timeoutMs), _cts.Token);
+
+    private bool SwitchOperatorSync(int timeoutMs = 30000)
     {
         if (activelyScanningOperator || activelySwitchingOperator || _disposed) return false;
         activelySwitchingOperator = true;
@@ -109,7 +131,7 @@ public class QuectelCellMonitor : IDisposable
         bool lockAcquired = false;
         try
         {
-            await _portLock.WaitAsync(_cts.Token);
+            _portLock.Wait(_cts.Token);
             lockAcquired = true;
 
             if (string.IsNullOrEmpty(pendingOperatorMccncc)) return false;
@@ -135,7 +157,10 @@ public class QuectelCellMonitor : IDisposable
         }
     }
 
-    public async Task<LockableOperatorSchema[]> GetAvailableOperatorsAsync(int timeoutMs = 30000)
+    public Task<LockableOperatorSchema[]> GetAvailableOperatorsAsync(int timeoutMs = 30000)
+        => Task.Run(() => GetAvailableOperatorsSync(timeoutMs), _cts.Token);
+
+    private LockableOperatorSchema[] GetAvailableOperatorsSync(int timeoutMs = 30000)
     {
         if (activelyScanningOperator || _disposed) return [];
         activelyScanningOperator = true;
@@ -143,7 +168,7 @@ public class QuectelCellMonitor : IDisposable
         bool lockAcquired = false;
         try
         {
-            await _portLock.WaitAsync(_cts.Token);
+            _portLock.Wait(_cts.Token);
             lockAcquired = true;
 
             if (!TryEnsurePortOpenLocked(force: false)) return [];
@@ -198,12 +223,15 @@ public class QuectelCellMonitor : IDisposable
         }
     }
 
-    public async Task<QuectelNetworkState> GetActiveCellStateAsync(int timeoutMs = 1000)
+    public Task<QuectelNetworkState> GetActiveCellStateAsync(int timeoutMs = 1000)
+        => Task.Run(() => GetActiveCellStateSync(timeoutMs), _cts.Token);
+
+    private QuectelNetworkState GetActiveCellStateSync(int timeoutMs = 1000)
     {
         bool lockAcquired = false;
         try
         {
-            await _portLock.WaitAsync(_cts.Token);
+            _portLock.Wait(_cts.Token);
             lockAcquired = true;
 
             if (!TryEnsurePortOpenLocked(force: false))
@@ -266,12 +294,15 @@ public class QuectelCellMonitor : IDisposable
         }
     }
 
-    public async Task<string> GetRegisteredOperatorAsync(int timeoutMs = 1000)
+    public Task<string> GetRegisteredOperatorAsync(int timeoutMs = 1000)
+        => Task.Run(() => GetRegisteredOperatorSync(timeoutMs), _cts.Token);
+
+    private string GetRegisteredOperatorSync(int timeoutMs = 1000)
     {
         bool lockAcquired = false;
         try
         {
-            await _portLock.WaitAsync(_cts.Token);
+            _portLock.Wait(_cts.Token);
             lockAcquired = true;
 
             if (!TryEnsurePortOpenLocked(force: false))
@@ -376,11 +407,11 @@ public class QuectelCellMonitor : IDisposable
 
             var timeouts = new NativeSerial.COMMTIMEOUTS
             {
-                ReadIntervalTimeout = 50,
+                ReadIntervalTimeout = 25,
                 ReadTotalTimeoutMultiplier = 0,
-                ReadTotalTimeoutConstant = 100,
+                ReadTotalTimeoutConstant = 40,
                 WriteTotalTimeoutMultiplier = 0,
-                WriteTotalTimeoutConstant = 1000
+                WriteTotalTimeoutConstant = 500
             };
 
             if (!NativeSerial.SetCommTimeouts(handle, ref timeouts))
