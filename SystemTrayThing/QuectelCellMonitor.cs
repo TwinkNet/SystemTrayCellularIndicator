@@ -1,15 +1,17 @@
-﻿using System.Text.RegularExpressions;
+﻿using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO.Ports;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Win32.SafeHandles;
 
 // ReSharper disable InconsistentNaming
 
 namespace SystemTrayThing;
-
-using System;
-using System.Collections.Generic;
-using System.IO.Ports;
-using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
 
 public enum QuectelNetworkState
 {
@@ -27,7 +29,7 @@ public class QuectelCellMonitor : IDisposable
     private static string _lastKnownOperator = "Searching...";
     public static QuectelSignalQuality LastSignalQuality = new QuectelSignalQuality(null);
     public static LockableOperatorSchema[] lockableOperators = [];
-    private static DateTime _lastCellCheck = DateTime.MinValue;
+    private static long _lastCellCheckTickMs;
 
     public static bool scanOperator = false;
     private static bool activelyScanningOperator = false;
@@ -39,11 +41,11 @@ public class QuectelCellMonitor : IDisposable
     private readonly string _preferredPortName;
     private readonly int _baudRate;
     private readonly bool _allowPortRediscovery;
-    private readonly TimeSpan _reconnectBackoff = TimeSpan.FromSeconds(2);
+    private readonly long _reconnectBackoffMs = 3000;
 
-    private SerialPort? _port;
+    private SafeFileHandle? _portHandle;
     private string? _activePortName;
-    private DateTime _nextReconnectUtc = DateTime.MinValue;
+    private long _nextReconnectTickMs;
     private int _pollingInFlight;
 
     private readonly SemaphoreSlim _portLock = new(1, 1);
@@ -59,21 +61,22 @@ public class QuectelCellMonitor : IDisposable
         _baudRate = baudRate;
         _allowPortRediscovery = allowPortRediscovery;
 
-        // Best-effort initial open; PollCellularStateIfNeededAsync will retry cleanly on failure.
+        // Best-effort initial open; polling will retry cleanly after backoff.
         _ = TryEnsurePortOpenLocked(force: true);
     }
 
     public async Task PollCellularStateIfNeededAsync()
     {
         if (_disposed) return;
-        if ((DateTime.UtcNow - _lastCellCheck).TotalMilliseconds <= 1000) return;
 
-        // Prevent overlapping ticks from piling up if a command takes longer than 1s.
+        long now = Environment.TickCount64;
+        if (_lastCellCheckTickMs != 0 && now - _lastCellCheckTickMs <= 1000) return;
+
         if (Interlocked.CompareExchange(ref _pollingInFlight, 1, 0) != 0) return;
 
         try
         {
-            _lastCellCheck = DateTime.UtcNow;
+            _lastCellCheckTickMs = now;
 
             if (scanOperator)
             {
@@ -180,9 +183,9 @@ public class QuectelCellMonitor : IDisposable
 
                     if (!dup) operators.Add(op);
                 }
-
-                return [.. operators];
             }
+
+            return [.. operators];
         }
         catch (OperationCanceledException)
         {
@@ -193,8 +196,6 @@ public class QuectelCellMonitor : IDisposable
             if (lockAcquired) _portLock.Release();
             activelyScanningOperator = false;
         }
-
-        return [];
     }
 
     public async Task<QuectelNetworkState> GetActiveCellStateAsync(int timeoutMs = 1000)
@@ -224,7 +225,7 @@ public class QuectelCellMonitor : IDisposable
                 {
                     if (line.Length == 0) continue;
                     if (QcaInfo5gSchema.IsMaybeCompatibleWithSchema(line) &&
-                        int.TryParse(line.Replace("nr_band:n", "", StringComparison.OrdinalIgnoreCase), out int band))
+                        int.TryParse(line.Replace("nr_band:n", "", StringComparison.OrdinalIgnoreCase).Trim(), out int band))
                     {
                         foreach (int nrUcBand in _nrUcBands)
                         {
@@ -310,12 +311,13 @@ public class QuectelCellMonitor : IDisposable
     {
         if (_disposed) return false;
 
-        if (_port is { IsOpen: true })
+        if (_portHandle is { IsInvalid: false, IsClosed: false })
         {
             return true;
         }
 
-        if (!force && DateTime.UtcNow < _nextReconnectUtc)
+        long now = Environment.TickCount64;
+        if (!force && now < _nextReconnectTickMs)
         {
             return false;
         }
@@ -325,31 +327,78 @@ public class QuectelCellMonitor : IDisposable
         string? candidate = ResolvePortName();
         if (string.IsNullOrEmpty(candidate))
         {
-            _nextReconnectUtc = DateTime.UtcNow + _reconnectBackoff;
+            _nextReconnectTickMs = now + _reconnectBackoffMs;
             return false;
         }
 
-        SerialPort? nextPort = null;
+        SafeFileHandle? handle = null;
         try
         {
-            nextPort = new SerialPort(candidate, _baudRate, Parity.None, 8, StopBits.One)
-            {
-                ReadTimeout = 1000,
-                WriteTimeout = 1000,
-                DtrEnable = true,
-                RtsEnable = true
-            };
-            nextPort.Open();
+            string devicePath = candidate.StartsWith(@"\\.\", StringComparison.Ordinal)
+                ? candidate
+                : $@"\\.\{candidate}";
 
-            _port = nextPort;
+            // Synchronous handle (no FILE_FLAG_OVERLAPPED) => zero ThreadPoolBoundOverlapped / SerialStreamAsyncResult allocations.
+            handle = NativeSerial.CreateFileW(
+                devicePath,
+                NativeSerial.GENERIC_READ | NativeSerial.GENERIC_WRITE,
+                0,
+                IntPtr.Zero,
+                NativeSerial.OPEN_EXISTING,
+                0,
+                IntPtr.Zero);
+
+            if (handle.IsInvalid)
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+
+            var dcb = new NativeSerial.DCB
+            {
+                DCBlength = (uint)Marshal.SizeOf<NativeSerial.DCB>()
+            };
+
+            if (!NativeSerial.GetCommState(handle, ref dcb))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+
+            dcb.BaudRate = (uint)_baudRate;
+            dcb.ByteSize = 8;
+            dcb.Parity = NativeSerial.NOPARITY;
+            dcb.StopBits = NativeSerial.ONESTOPBIT;
+            dcb.Flags |= NativeSerial.DCB_BINARY | NativeSerial.DCB_DTR_ENABLE | NativeSerial.DCB_RTS_ENABLE;
+
+            if (!NativeSerial.SetCommState(handle, ref dcb))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+
+            var timeouts = new NativeSerial.COMMTIMEOUTS
+            {
+                ReadIntervalTimeout = 50,
+                ReadTotalTimeoutMultiplier = 0,
+                ReadTotalTimeoutConstant = 100,
+                WriteTotalTimeoutMultiplier = 0,
+                WriteTotalTimeoutConstant = 1000
+            };
+
+            if (!NativeSerial.SetCommTimeouts(handle, ref timeouts))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+
+            NativeSerial.PurgeComm(handle, NativeSerial.PURGE_RXCLEAR | NativeSerial.PURGE_TXCLEAR);
+
+            _portHandle = handle;
             _activePortName = candidate;
-            _nextReconnectUtc = DateTime.MinValue;
+            _nextReconnectTickMs = 0;
             return true;
         }
         catch
         {
-            DisposePortQuietly(nextPort);
-            _nextReconnectUtc = DateTime.UtcNow + _reconnectBackoff;
+            DisposeHandleQuietly(handle);
+            _nextReconnectTickMs = Environment.TickCount64 + _reconnectBackoffMs;
             return false;
         }
     }
@@ -373,23 +422,35 @@ public class QuectelCellMonitor : IDisposable
     private bool TryWriteCommandLocked(string command, out string response, int timeoutMs, int maxChars)
     {
         response = string.Empty;
-        if (_port is not { IsOpen: true }) return false;
+        SafeFileHandle? handle = _portHandle;
+        if (handle is null || handle.IsInvalid || handle.IsClosed) return false;
 
         var sb = new StringBuilder(256);
-        DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        long deadline = Environment.TickCount64 + timeoutMs;
 
         try
         {
-            try { _port.DiscardInBuffer(); } catch { /* ignore on stale handle */ }
-            _port.Write(command);
+            byte[] writeBuf = Encoding.ASCII.GetBytes(command);
+            if (!NativeSerial.WriteFile(handle, writeBuf, (uint)writeBuf.Length, out _, IntPtr.Zero))
+            {
+                int err = Marshal.GetLastWin32Error();
+                throw new Win32Exception(err);
+            }
 
-            while (DateTime.UtcNow < deadline)
+            byte[] readBuf = new byte[1024];
+            while (Environment.TickCount64 < deadline)
             {
                 _cts.Token.ThrowIfCancellationRequested();
 
-                string chunk = _port.ReadExisting();
-                if (!string.IsNullOrEmpty(chunk))
+                if (!NativeSerial.ReadFile(handle, readBuf, (uint)readBuf.Length, out uint bytesRead, IntPtr.Zero))
                 {
+                    int err = Marshal.GetLastWin32Error();
+                    throw new Win32Exception(err);
+                }
+
+                if (bytesRead > 0)
+                {
+                    string chunk = Encoding.ASCII.GetString(readBuf, 0, (int)bytesRead);
                     int remaining = maxChars - sb.Length;
                     if (remaining <= 0) break;
 
@@ -398,10 +459,6 @@ public class QuectelCellMonitor : IDisposable
                     {
                         break;
                     }
-                }
-                else
-                {
-                    Thread.Sleep(25);
                 }
             }
 
@@ -414,26 +471,34 @@ public class QuectelCellMonitor : IDisposable
         }
         catch
         {
-            // Device removed or driver wedged: tear down immediately and back off.
+            // Device removed, driver fault, or stale handle: tear down immediately and back off.
             ResetPortLocked();
-            _nextReconnectUtc = DateTime.UtcNow + _reconnectBackoff;
+            _nextReconnectTickMs = Environment.TickCount64 + _reconnectBackoffMs;
             return false;
         }
     }
 
     private void ResetPortLocked()
     {
-        SerialPort? old = _port;
-        _port = null;
+        SafeFileHandle? old = _portHandle;
+        _portHandle = null;
         _activePortName = null;
-        DisposePortQuietly(old);
+        DisposeHandleQuietly(old);
     }
 
-    private static void DisposePortQuietly(SerialPort? port)
+    private static void DisposeHandleQuietly(SafeFileHandle? handle)
     {
-        if (port is null) return;
-        try { if (port.IsOpen) port.Close(); } catch { }
-        try { port.Dispose(); } catch { }
+        if (handle is null) return;
+        try
+        {
+            if (!handle.IsInvalid && !handle.IsClosed)
+            {
+                NativeSerial.CancelIoEx(handle, IntPtr.Zero);
+            }
+        }
+        catch { }
+
+        try { handle.Dispose(); } catch { }
     }
 
     private static bool EndsWithAtTerminal(StringBuilder sb, out bool isError)
@@ -489,5 +554,100 @@ public class QuectelCellMonitor : IDisposable
 
         try { _cts.Dispose(); } catch { }
         try { _portLock.Dispose(); } catch { }
+    }
+
+    private static class NativeSerial
+    {
+        public const uint GENERIC_READ = 0x80000000;
+        public const uint GENERIC_WRITE = 0x40000000;
+        public const uint OPEN_EXISTING = 3;
+
+        public const byte NOPARITY = 0;
+        public const byte ONESTOPBIT = 0;
+
+        public const uint DCB_BINARY = 0x00000001;
+        public const uint DCB_DTR_ENABLE = 0x00000010;
+        public const uint DCB_RTS_ENABLE = 0x00001000;
+
+        public const uint PURGE_TXCLEAR = 0x0004;
+        public const uint PURGE_RXCLEAR = 0x0008;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct DCB
+        {
+            public uint DCBlength;
+            public uint BaudRate;
+            public uint Flags;
+            public ushort wReserved;
+            public ushort XonLim;
+            public ushort XoffLim;
+            public byte ByteSize;
+            public byte Parity;
+            public byte StopBits;
+            public sbyte XonChar;
+            public sbyte XoffChar;
+            public sbyte ErrorChar;
+            public sbyte EofChar;
+            public sbyte EvtChar;
+            public ushort wReserved1;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct COMMTIMEOUTS
+        {
+            public uint ReadIntervalTimeout;
+            public uint ReadTotalTimeoutMultiplier;
+            public uint ReadTotalTimeoutConstant;
+            public uint WriteTotalTimeoutMultiplier;
+            public uint WriteTotalTimeoutConstant;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern SafeFileHandle CreateFileW(
+            string lpFileName,
+            uint dwDesiredAccess,
+            uint dwShareMode,
+            IntPtr lpSecurityAttributes,
+            uint dwCreationDisposition,
+            uint dwFlagsAndAttributes,
+            IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool ReadFile(
+            SafeFileHandle hFile,
+            [Out] byte[] lpBuffer,
+            uint nNumberOfBytesToRead,
+            out uint lpNumberOfBytesRead,
+            IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool WriteFile(
+            SafeFileHandle hFile,
+            [In] byte[] lpBuffer,
+            uint nNumberOfBytesToWrite,
+            out uint lpNumberOfBytesWritten,
+            IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetCommState(SafeFileHandle hFile, ref DCB lpDCB);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetCommState(SafeFileHandle hFile, ref DCB lpDCB);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetCommTimeouts(SafeFileHandle hFile, ref COMMTIMEOUTS lpCommTimeouts);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool PurgeComm(SafeFileHandle hFile, uint dwFlags);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool CancelIoEx(SafeFileHandle hFile, IntPtr lpOverlapped);
     }
 }
