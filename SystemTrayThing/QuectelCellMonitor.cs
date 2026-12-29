@@ -5,8 +5,10 @@
 namespace SystemTrayThing;
 
 using System;
+using System.Collections.Generic;
 using System.IO.Ports;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 public enum QuectelNetworkState
@@ -20,45 +22,59 @@ public enum QuectelNetworkState
 
 public class QuectelCellMonitor : IDisposable
 {
-    private static readonly int[] _nrUcBands = new[] { 79, 78, 77, 41, 48, 38, 7 }; // bands roughly >2500 mhz
+    private static readonly int[] _nrUcBands = [79, 78, 77, 41, 48, 38, 7];
     private static QuectelNetworkState _cachedQuectelState = QuectelNetworkState.UNK;
     private static string _lastKnownOperator = "Searching...";
     public static QuectelSignalQuality LastSignalQuality = new QuectelSignalQuality(null);
     public static LockableOperatorSchema[] lockableOperators = [];
     private static DateTime _lastCellCheck = DateTime.MinValue;
 
-    // Fields relating to scanning available operators
     public static bool scanOperator = false;
     private static bool activelyScanningOperator = false;
 
-    // Fields relating to switching to a specified operator
     public static bool pendingSwitchOperator = false;
     public static bool activelySwitchingOperator = false;
     public static string pendingOperatorMccncc = "";
 
-    private readonly SerialPort _port;
-    private readonly SemaphoreSlim _portLock = new SemaphoreSlim(1, 1);
+    private readonly string _preferredPortName;
+    private readonly int _baudRate;
+    private readonly bool _allowPortRediscovery;
+    private readonly TimeSpan _reconnectBackoff = TimeSpan.FromSeconds(2);
 
-    public QuectelCellMonitor(string portName = "COM4", int baudRate = 9600)
+    private SerialPort? _port;
+    private string? _activePortName;
+    private DateTime _nextReconnectUtc = DateTime.MinValue;
+    private int _pollingInFlight;
+
+    private readonly SemaphoreSlim _portLock = new(1, 1);
+    private readonly CancellationTokenSource _cts = new();
+    private bool _disposed;
+
+    public QuectelCellMonitor(
+        string portName = "COM4",
+        int baudRate = 9600,
+        bool allowPortRediscovery = false)
     {
-        
-        _port = new SerialPort(portName, baudRate, Parity.None, 8, StopBits.One)
-        {
-            ReadTimeout = 1000,
-            WriteTimeout = 1000
-        };
+        _preferredPortName = portName;
+        _baudRate = baudRate;
+        _allowPortRediscovery = allowPortRediscovery;
 
-        // Open the port once during initialization
-        _port.Open();
-        _port.DtrEnable = true;
-        _port.RtsEnable = true;
+        // Best-effort initial open; PollCellularStateIfNeededAsync will retry cleanly on failure.
+        _ = TryEnsurePortOpenLocked(force: true);
     }
 
     public async Task PollCellularStateIfNeededAsync()
     {
-        if ((DateTime.UtcNow - _lastCellCheck).TotalMilliseconds > 1000)
+        if (_disposed) return;
+        if ((DateTime.UtcNow - _lastCellCheck).TotalMilliseconds <= 1000) return;
+
+        // Prevent overlapping ticks from piling up if a command takes longer than 1s.
+        if (Interlocked.CompareExchange(ref _pollingInFlight, 1, 0) != 0) return;
+
+        try
         {
             _lastCellCheck = DateTime.UtcNow;
+
             if (scanOperator)
             {
                 scanOperator = false;
@@ -68,10 +84,15 @@ public class QuectelCellMonitor : IDisposable
             if (pendingSwitchOperator)
             {
                 pendingSwitchOperator = false;
-                bool result = await SwitchOperator();
+                _ = await SwitchOperator();
             }
+
             _lastKnownOperator = await GetRegisteredOperatorAsync();
             _cachedQuectelState = await GetActiveCellStateAsync();
+        }
+        finally
+        {
+            Volatile.Write(ref _pollingInFlight, 0);
         }
     }
 
@@ -81,141 +102,91 @@ public class QuectelCellMonitor : IDisposable
     {
         if (activelyScanningOperator || activelySwitchingOperator || _disposed) return false;
         activelySwitchingOperator = true;
-        
+
         bool lockAcquired = false;
         try
         {
             await _portLock.WaitAsync(_cts.Token);
             lockAcquired = true;
-            if (!_port.IsOpen || String.IsNullOrEmpty(pendingOperatorMccncc))
+
+            if (string.IsNullOrEmpty(pendingOperatorMccncc)) return false;
+            if (!TryEnsurePortOpenLocked(force: false)) return false;
+
+            string cmd = $"AT+COPS=1,2,\"{pendingOperatorMccncc}\"\r";
+            if (!TryWriteCommandLocked(cmd, out string response, timeoutMs, maxChars: 8192))
             {
                 return false;
             }
-            _port.DiscardInBuffer();
-            _port.Write("AT+COPS=1,2,\"" + pendingOperatorMccncc + "\"\r");
 
-            var responseBuilder = new StringBuilder();
-            var startTime = DateTime.UtcNow;
-            while ((DateTime.UtcNow - startTime).TotalMilliseconds < timeoutMs)
-            {
-                if (responseBuilder.Capacity > 8192)
-                {
-                    break;
-                }
-                await Task.Delay(1, _cts.Token);
-
-                string chunk = _port.ReadExisting();
-                if (!string.IsNullOrEmpty(chunk))
-                {
-                    responseBuilder.Append(chunk);
-                    EndsWithAtTerminal(responseBuilder, out bool err);
-                    if (!err)
-                    {
-                        return true;
-                    }
-                    else
-                    {
-                        return false;
-                    }
-                }
-            }
+            var sb = new StringBuilder(response);
+            return EndsWithAtTerminal(sb, out bool isError) && !isError;
         }
-        catch
+        catch (OperationCanceledException)
         {
-            // Driver busy, port locked, or device disconnected
+            return false;
         }
         finally
         {
-            // Always release the lock so the next 700ms tick can proceed
             if (lockAcquired) _portLock.Release();
             activelySwitchingOperator = false;
         }
-
-        return false;
     }
 
     public async Task<LockableOperatorSchema[]> GetAvailableOperatorsAsync(int timeoutMs = 30000)
     {
         if (activelyScanningOperator || _disposed) return [];
         activelyScanningOperator = true;
-        // Wait asynchronously if another call is currently using the port
 
         bool lockAcquired = false;
         try
         {
             await _portLock.WaitAsync(_cts.Token);
             lockAcquired = true;
-            if (!_port.IsOpen)
+
+            if (!TryEnsurePortOpenLocked(force: false)) return [];
+            if (!TryWriteCommandLocked("AT+COPS=?\r", out string response, timeoutMs, maxChars: 16384))
             {
                 return [];
             }
 
-            // Clear out any stale data from previous polling cycles before sending a new command
-            _port.DiscardInBuffer();
-            _port.Write("AT+COPS=?\r");
-            var responseBuilder = new StringBuilder();
-            var startTime = DateTime.UtcNow;
-            while ((DateTime.UtcNow - startTime).TotalMilliseconds < timeoutMs)
-            {
-                if (responseBuilder.Capacity > 8192)
-                {
-                    break;
-                }
-                await Task.Delay(1, _cts.Token);
-
-                string chunk = _port.ReadExisting();
-                if (!string.IsNullOrEmpty(chunk))
-                {
-                    responseBuilder.Append(chunk);
-                    if (EndsWithAtTerminal(responseBuilder, out _))
-                    {
-                        break;
-                    }
-                }
-            }
-            string response = responseBuilder.ToString();
             string[] lines = response.Split("\r\n");
-            List<LockableOperatorSchema> operators = new List<LockableOperatorSchema>();
-            string pattern = @"\((\d+),""([^""]+)"",""([^""]+)"",""([^""]+)""(?:,(\d+))?\)"; // slop
+            var operators = new List<LockableOperatorSchema>();
+            const string pattern = @"\((\d+),""([^""]+)"",""([^""]+)"",""([^""]+)""(?:,(\d+))?\)";
+
             foreach (string line in lines)
             {
-                if (line.StartsWith("+COPS: "))
-                {
-                    MatchCollection matches = Regex.Matches(line, pattern);
+                if (!line.StartsWith("+COPS: ", StringComparison.Ordinal)) continue;
 
-                    foreach (Match match in matches)
+                foreach (Match match in Regex.Matches(line, pattern))
+                {
+                    var op = new LockableOperatorSchema
                     {
-                        var op = new LockableOperatorSchema()
+                        Status = int.Parse(match.Groups[1].Value),
+                        LongName = match.Groups[2].Value,
+                        ShortName = match.Groups[3].Value,
+                        NumericId = match.Groups[4].Value,
+                        AccessTechnology = match.Groups[5].Success ? int.Parse(match.Groups[5].Value) : 0
+                    };
+
+                    bool dup = false;
+                    foreach (var existing in operators)
+                    {
+                        if (existing.ToString().Equals(op.ToString(), StringComparison.Ordinal))
                         {
-                            Status = int.Parse(match.Groups[1].Value),
-                            LongName = match.Groups[2].Value,
-                            ShortName = match.Groups[3].Value,
-                            NumericId = match.Groups[4].Value
-                        };
-                        // Group 5 contains the Access Technology (AcT) if present
-                        if (match.Groups[5].Success)
-                        {
-                            op.AccessTechnology = int.Parse(match.Groups[5].Value);
+                            dup = true;
+                            break;
                         }
-                        bool dup = false;
-                        foreach (LockableOperatorSchema lockableOperatorSchema in operators)
-                        {
-                            if (lockableOperatorSchema.ToString().Equals(op.ToString()))
-                            {
-                                dup = true;
-                                break;
-                            }
-                        }
-                        if (!dup) operators.Add(op);
                     }
 
-                    return [.. operators];
+                    if (!dup) operators.Add(op);
                 }
+
+                return [.. operators];
             }
         }
-        catch
+        catch (OperationCanceledException)
         {
-            // bleh
+            return [];
         }
         finally
         {
@@ -233,35 +204,17 @@ public class QuectelCellMonitor : IDisposable
         {
             await _portLock.WaitAsync(_cts.Token);
             lockAcquired = true;
-            if (!_port.IsOpen)
+
+            if (!TryEnsurePortOpenLocked(force: false))
             {
-                Console.WriteLine("QuectelNetworkState.UNK : Port wasn't open");
                 return QuectelNetworkState.UNK;
             }
 
-            _port.DiscardInBuffer();
-            _port.Write("AT^DEBUG?\r");
-            var responseBuilder = new StringBuilder();
-            var startTime = DateTime.UtcNow;
-            while ((DateTime.UtcNow - startTime).TotalMilliseconds < timeoutMs)
+            if (!TryWriteCommandLocked("AT^DEBUG?\r", out string response, timeoutMs, maxChars: 8192))
             {
-                if (responseBuilder.Capacity > 8192)
-                {
-                    break;
-                }
-                await Task.Delay(10, _cts.Token); // probably useless wait
-                string chunk = _port.ReadExisting();
-                if (!string.IsNullOrEmpty(chunk))
-                {
-                    responseBuilder.Append(chunk);
-                    if (EndsWithAtTerminal(responseBuilder, out _))
-                    {
-                        break;
-                    }
-                }
+                return QuectelNetworkState.UNK;
             }
 
-            string response = responseBuilder.ToString();
             string[] lines = response.Split("\r\n");
 
             if (response.Contains("nr_band", StringComparison.OrdinalIgnoreCase))
@@ -269,55 +222,47 @@ public class QuectelCellMonitor : IDisposable
                 LastSignalQuality = new QuectelNrSignalQuality(response);
                 foreach (string line in lines)
                 {
-                    if (line.Equals("")) continue;
-                    if (QcaInfo5gSchema.IsMaybeCompatibleWithSchema(line))
+                    if (line.Length == 0) continue;
+                    if (QcaInfo5gSchema.IsMaybeCompatibleWithSchema(line) &&
+                        int.TryParse(line.Replace("nr_band:n", "", StringComparison.OrdinalIgnoreCase), out int band))
                     {
-                        int band = int.Parse(line.Replace("nr_band:n", ""));
-                        foreach (var nrUcBand in _nrUcBands)
+                        foreach (int nrUcBand in _nrUcBands)
                         {
-                            if (band == nrUcBand)
-                            {
-                                return QuectelNetworkState.NR_UC;
-                            }
+                            if (band == nrUcBand) return QuectelNetworkState.NR_UC;
                         }
                     }
                 }
 
                 return QuectelNetworkState.NR;
             }
-            else if (response.Contains("RAT:LTE", StringComparison.OrdinalIgnoreCase))
+
+            if (response.Contains("RAT:LTE", StringComparison.OrdinalIgnoreCase))
             {
                 LastSignalQuality = new QuectelSignalQuality(response);
                 int sccCount = 0;
                 foreach (string line in lines)
                 {
-                    if (line.Equals("")) continue;
-                    if (QcaInfoLteSchema.IsMaybeCompatibleWithSchema(line))
+                    if (line.Length == 0) continue;
+                    if (QcaInfoLteSchema.IsMaybeCompatibleWithSchema(line) &&
+                        line.Contains("scell:", StringComparison.OrdinalIgnoreCase))
                     {
-                        if (line.Contains("scell:")) sccCount++;
+                        sccCount++;
                     }
                 }
 
-                if (sccCount >= 2)
-                {
-                    return QuectelNetworkState.LTE_A;
-                }
-
-                return QuectelNetworkState.LTE;
+                return sccCount >= 2 ? QuectelNetworkState.LTE_A : QuectelNetworkState.LTE;
             }
-            Console.WriteLine("QuectelNetworkState.UNK : " + response);
+
+            return QuectelNetworkState.UNK;
         }
-        catch(Exception e)
+        catch (OperationCanceledException)
         {
-            Console.WriteLine(e.ToString());
+            return QuectelNetworkState.UNK;
         }
         finally
         {
             if (lockAcquired) _portLock.Release();
         }
-
-        Console.WriteLine("QuectelNetworkState.UNK : Failed, end of branch");
-        return QuectelNetworkState.UNK;
     }
 
     public async Task<string> GetRegisteredOperatorAsync(int timeoutMs = 1000)
@@ -327,49 +272,170 @@ public class QuectelCellMonitor : IDisposable
         {
             await _portLock.WaitAsync(_cts.Token);
             lockAcquired = true;
-            if (!_port.IsOpen)
+
+            if (!TryEnsurePortOpenLocked(force: false))
             {
                 return _lastKnownOperator;
             }
-            _port.DiscardInBuffer();
-            _port.Write("AT+COPS=3,1\r");
-            _port.Write("AT+COPS?\r");
-            var responseBuilder = new StringBuilder();
-            var startTime = DateTime.UtcNow;
-            while ((DateTime.UtcNow - startTime).TotalMilliseconds < timeoutMs)
+
+            if (!TryWriteCommandLocked("AT+COPS=3,1\r", out _, timeoutMs / 2, maxChars: 2048))
             {
-                if (responseBuilder.Capacity > 8192)
-                {
-                    break;
-                }
-                await Task.Delay(10, _cts.Token);
-                string chunk = _port.ReadExisting();
-                if (!string.IsNullOrEmpty(chunk))
-                {
-                    responseBuilder.Append(chunk);
-                    if (EndsWithAtTerminal(responseBuilder, out _))
-                    {
-                        break;
-                    }
-                }
+                return _lastKnownOperator;
             }
-            string response = responseBuilder.ToString();
-            var match = Regex.Match(response, @"\+COPS: \d+,\d+,\\?\""([^\""]+)\""");
-            if (match.Success) _lastKnownOperator = match.Groups[1].Value;
+
+            if (!TryWriteCommandLocked("AT+COPS?\r", out string response, timeoutMs / 2, maxChars: 4096))
+            {
+                return _lastKnownOperator;
+            }
+
+            Match match = Regex.Match(response, @"\+COPS: \d+,\d+,\\?\""([^\""]+)\""");
+            if (match.Success)
+            {
+                _lastKnownOperator = match.Groups[1].Value;
+            }
+
             return _lastKnownOperator;
         }
-        catch
+        catch (OperationCanceledException)
         {
-            // 
+            return _lastKnownOperator;
         }
         finally
         {
             if (lockAcquired) _portLock.Release();
         }
-
-        return _lastKnownOperator;
     }
-    
+
+    private bool TryEnsurePortOpenLocked(bool force)
+    {
+        if (_disposed) return false;
+
+        if (_port is { IsOpen: true })
+        {
+            return true;
+        }
+
+        if (!force && DateTime.UtcNow < _nextReconnectUtc)
+        {
+            return false;
+        }
+
+        ResetPortLocked();
+
+        string? candidate = ResolvePortName();
+        if (string.IsNullOrEmpty(candidate))
+        {
+            _nextReconnectUtc = DateTime.UtcNow + _reconnectBackoff;
+            return false;
+        }
+
+        SerialPort? nextPort = null;
+        try
+        {
+            nextPort = new SerialPort(candidate, _baudRate, Parity.None, 8, StopBits.One)
+            {
+                ReadTimeout = 1000,
+                WriteTimeout = 1000,
+                DtrEnable = true,
+                RtsEnable = true
+            };
+            nextPort.Open();
+
+            _port = nextPort;
+            _activePortName = candidate;
+            _nextReconnectUtc = DateTime.MinValue;
+            return true;
+        }
+        catch
+        {
+            DisposePortQuietly(nextPort);
+            _nextReconnectUtc = DateTime.UtcNow + _reconnectBackoff;
+            return false;
+        }
+    }
+
+    private string? ResolvePortName()
+    {
+        string[] available = SerialPort.GetPortNames();
+        if (available.Length == 0) return null;
+
+        foreach (string p in available)
+        {
+            if (string.Equals(p, _preferredPortName, StringComparison.OrdinalIgnoreCase))
+            {
+                return p;
+            }
+        }
+
+        return _allowPortRediscovery ? available[0] : null;
+    }
+
+    private bool TryWriteCommandLocked(string command, out string response, int timeoutMs, int maxChars)
+    {
+        response = string.Empty;
+        if (_port is not { IsOpen: true }) return false;
+
+        var sb = new StringBuilder(256);
+        DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+
+        try
+        {
+            try { _port.DiscardInBuffer(); } catch { /* ignore on stale handle */ }
+            _port.Write(command);
+
+            while (DateTime.UtcNow < deadline)
+            {
+                _cts.Token.ThrowIfCancellationRequested();
+
+                string chunk = _port.ReadExisting();
+                if (!string.IsNullOrEmpty(chunk))
+                {
+                    int remaining = maxChars - sb.Length;
+                    if (remaining <= 0) break;
+
+                    sb.Append(chunk.Length <= remaining ? chunk : chunk[..remaining]);
+                    if (EndsWithAtTerminal(sb, out _))
+                    {
+                        break;
+                    }
+                }
+                else
+                {
+                    Thread.Sleep(25);
+                }
+            }
+
+            response = sb.ToString();
+            return response.Length > 0;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch
+        {
+            // Device removed or driver wedged: tear down immediately and back off.
+            ResetPortLocked();
+            _nextReconnectUtc = DateTime.UtcNow + _reconnectBackoff;
+            return false;
+        }
+    }
+
+    private void ResetPortLocked()
+    {
+        SerialPort? old = _port;
+        _port = null;
+        _activePortName = null;
+        DisposePortQuietly(old);
+    }
+
+    private static void DisposePortQuietly(SerialPort? port)
+    {
+        if (port is null) return;
+        try { if (port.IsOpen) port.Close(); } catch { }
+        try { port.Dispose(); } catch { }
+    }
+
     private static bool EndsWithAtTerminal(StringBuilder sb, out bool isError)
     {
         isError = false;
@@ -400,12 +466,9 @@ public class QuectelCellMonitor : IDisposable
 
     public static bool ActivelyScanningOperator => activelyScanningOperator;
     public static bool ActivelySwitchingOperator => activelySwitchingOperator;
-
     public string LastKnownOperator => _lastKnownOperator;
+    public string? ActivePortName => _activePortName;
 
-    private readonly CancellationTokenSource _cts = new();
-    private bool _disposed;
-    
     public void Dispose()
     {
         if (_disposed) return;
@@ -415,11 +478,14 @@ public class QuectelCellMonitor : IDisposable
 
         try
         {
-            if (_port.IsOpen)
-                _port.Close();
-            _port.Dispose();
+            _portLock.Wait(TimeSpan.FromMilliseconds(500));
+            ResetPortLocked();
         }
         catch { }
+        finally
+        {
+            try { _portLock.Release(); } catch { }
+        }
 
         try { _cts.Dispose(); } catch { }
         try { _portLock.Dispose(); } catch { }
