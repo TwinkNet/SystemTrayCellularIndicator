@@ -98,6 +98,10 @@ public class QuectelCellMonitor : IDisposable
             var startTime = DateTime.UtcNow;
             while ((DateTime.UtcNow - startTime).TotalMilliseconds < timeoutMs)
             {
+                if (responseBuilder.Capacity > 8192)
+                {
+                    break;
+                }
                 await Task.Delay(1, _cts.Token);
 
                 string chunk = _port.ReadExisting();
@@ -153,6 +157,10 @@ public class QuectelCellMonitor : IDisposable
             var startTime = DateTime.UtcNow;
             while ((DateTime.UtcNow - startTime).TotalMilliseconds < timeoutMs)
             {
+                if (responseBuilder.Capacity > 8192)
+                {
+                    break;
+                }
                 await Task.Delay(1, _cts.Token);
 
                 string chunk = _port.ReadExisting();
@@ -237,6 +245,10 @@ public class QuectelCellMonitor : IDisposable
             var startTime = DateTime.UtcNow;
             while ((DateTime.UtcNow - startTime).TotalMilliseconds < timeoutMs)
             {
+                if (responseBuilder.Capacity > 8192)
+                {
+                    break;
+                }
                 await Task.Delay(10, _cts.Token); // probably useless wait
                 string chunk = _port.ReadExisting();
                 if (!string.IsNullOrEmpty(chunk))
@@ -326,6 +338,10 @@ public class QuectelCellMonitor : IDisposable
             var startTime = DateTime.UtcNow;
             while ((DateTime.UtcNow - startTime).TotalMilliseconds < timeoutMs)
             {
+                if (responseBuilder.Capacity > 8192)
+                {
+                    break;
+                }
                 await Task.Delay(10, _cts.Token);
                 string chunk = _port.ReadExisting();
                 if (!string.IsNullOrEmpty(chunk))

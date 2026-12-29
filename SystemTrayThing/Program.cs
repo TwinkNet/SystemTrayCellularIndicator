@@ -12,9 +12,28 @@ namespace NetworkTrayMonitor
         [STAThread]
         static void Main()
         {
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new TrayApplicationContext());
+            int tries = 0;
+            bool started = false;
+            while (tries < 1000 && !started)
+            {
+                try
+                {
+                    Task.Delay(1000);
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    Application.Run(new TrayApplicationContext());
+                    started = true;
+                }
+                catch (Exception e)
+                {
+                    Console.WriteLine("Error while starting SystemTrayThing");
+                    Console.WriteLine($"Tries: {tries}");
+                    Console.WriteLine(e.Message);
+                    started = false;
+                }
+
+                tries++;
+            }
         }
     }
 
@@ -39,6 +58,7 @@ namespace NetworkTrayMonitor
             {
                 Console.WriteLine("Loaded cached operator " + lockableOperatorSchema.ToString() + " from disk.");
             }
+
             _trayNetworkTechnologyIcon = new NotifyIcon()
             {
                 // Visible = true,
@@ -49,7 +69,7 @@ namespace NetworkTrayMonitor
                 // Visible = true,
                 ContextMenuStrip = new ContextMenuStrip()
             };
-            
+
 
             _operatorsMenu = new ToolStripMenuItem("Operators");
             _operatorsMenu.Enabled = false;
@@ -91,6 +111,7 @@ namespace NetworkTrayMonitor
                         break;
                     }
                 }
+
                 if (!skip)
                 {
                     _operatorsMenu.DropDownItems.Add(name, null, (s, ev) => Switch(lockableOperatorSchema.NumericId));
@@ -137,7 +158,9 @@ namespace NetworkTrayMonitor
                                 if (khz > 5000000) band = "5.0";
                                 else band = "2.4";
                             }
-                            bestNetworkTechnology = new NetworkTechnology(_currentNetworkTechnology, band, "Wi-Fi\n" + band + " GHz");
+
+                            bestNetworkTechnology = new NetworkTechnology(_currentNetworkTechnology, band,
+                                "Wi-Fi\n" + band + " GHz");
                         }
                     }
                     catch
@@ -147,12 +170,14 @@ namespace NetworkTrayMonitor
 
                     // Check Cellular
                     var connectionProfile = NetworkInformation.GetConnectionProfiles()
-                        .FirstOrDefault(p => p.IsWwanConnectionProfile && p.GetNetworkConnectivityLevel() != NetworkConnectivityLevel.None);
+                        .FirstOrDefault(p =>
+                            p.IsWwanConnectionProfile &&
+                            p.GetNetworkConnectivityLevel() != NetworkConnectivityLevel.None);
 
                     if (connectionProfile == null ||
                         connectionProfile.GetNetworkConnectivityLevel() == NetworkConnectivityLevel.None
                         || (QuectelCellMonitor.ActivelyScanningOperator
-                        || QuectelCellMonitor.ActivelySwitchingOperator))
+                            || QuectelCellMonitor.ActivelySwitchingOperator))
                     {
                         if (_noCellularConnCounter > 60)
                         {
@@ -161,6 +186,7 @@ namespace NetworkTrayMonitor
                                 bestNetworkTechnology =
                                     new NetworkTechnology(_currentNetworkTechnology, "X", "Disconnected");
                             }
+
                             return bestNetworkTechnology;
                         }
 
@@ -169,9 +195,11 @@ namespace NetworkTrayMonitor
                             QuectelCellMonitor.LastSignalQuality = new QuectelSignalQuality(null);
                             // clear the last saved bars.
                         }
+
                         ++_noCellularConnCounter;
                         return new NetworkTechnology(_currentNetworkTechnology, "ANT", "Searching...");
                     }
+
                     resetNoCellularConnCounter();
                     long bytesReceived = 0;
                     long bytesSent = 0;
@@ -206,7 +234,7 @@ namespace NetworkTrayMonitor
                             Console.WriteLine("It's possibly broken.");
                             return _currentNetworkTechnology;
                         }
-                        
+
                         string dataClass = wwanDetails.GetCurrentDataClass().ToString();
                         bool is5GCapable = dataClass.Contains("Nr", StringComparison.OrdinalIgnoreCase) ||
                                            dataClass.Contains("5G", StringComparison.OrdinalIgnoreCase) ||
@@ -214,8 +242,9 @@ namespace NetworkTrayMonitor
                         // we can send at commands to the quectel modem to check if it's actually attached to NR
                         // windows will report that 5G is in use if a nearby cell even has NR on it
                         // the modem also tends to detach from 5G when you're not doing anything data intensive.
-                        bool hasReal5G = is5GCapable && (QuectelCellMonitor.CachedQuectelState == QuectelNetworkState.NR ||
-                                                         QuectelCellMonitor.CachedQuectelState == QuectelNetworkState.NR_UC);
+                        bool hasReal5G = is5GCapable &&
+                                         (QuectelCellMonitor.CachedQuectelState == QuectelNetworkState.NR ||
+                                          QuectelCellMonitor.CachedQuectelState == QuectelNetworkState.NR_UC);
                         // true if connected to a 2500mhz+ band
                         bool has5GUC = hasReal5G && QuectelCellMonitor.CachedQuectelState == QuectelNetworkState.NR_UC;
                         // true if connected to 3 or more SCCs
@@ -228,6 +257,7 @@ namespace NetworkTrayMonitor
                                 return new NetworkTechnology(_currentNetworkTechnology, "5G+" + animationSuffix,
                                     provider + "\n5G+ NR");
                             }
+
                             return new NetworkTechnology(_currentNetworkTechnology, "5G" + animationSuffix,
                                 provider + "\n5G NR");
                         }
@@ -242,18 +272,22 @@ namespace NetworkTrayMonitor
                                 return new NetworkTechnology(_currentNetworkTechnology, "LTE+" + animationSuffix,
                                     provider + "\n4G LTE+" + capabilitySuffix);
                             }
+
                             return new NetworkTechnology(_currentNetworkTechnology, "LTE" + animationSuffix,
                                 provider + "\n4G LTE" + capabilitySuffix);
                         }
+
                         return new NetworkTechnology(_currentNetworkTechnology, "H" + animationSuffix,
                             provider + "\n3G HSPA"); // RM520NGL doesn't support anything older than 3G UMTS or HSPA
                     }
+
                     return bestNetworkTechnology;
                 }
                 catch (Exception exception)
                 {
                     //
                 }
+
                 return new NetworkTechnology(_currentNetworkTechnology, "X", "Not Connected");
             });
         }
@@ -275,7 +309,7 @@ namespace NetworkTrayMonitor
         {
             QuectelCellMonitor.scanOperator = true;
         }
-        
+
         private void Switch(string numericId)
         {
             QuectelCellMonitor.pendingOperatorMccncc = numericId;
